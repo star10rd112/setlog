@@ -125,11 +125,15 @@ h3 { font-size: 1.04rem; letter-spacing: -.012em; }
 .exercise-picker summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .exercise-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
 .exercise-option {
-  display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 6px 8px;
-  border-radius: 8px; cursor: pointer; overflow-wrap: anywhere;
+  display: flex; align-items: center; gap: 4px; min-height: 44px; border-radius: 8px;
+}
+.exercise-option label {
+  display: flex; flex: 1; align-self: stretch; align-items: center; gap: 9px; min-width: 0; padding: 6px 8px;
+  cursor: pointer; overflow-wrap: anywhere;
 }
 .exercise-option:has(:checked) { background: var(--raised); }
 .exercise-option input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--accent); }
+.exercise-delete { color: var(--error); flex: none; font-size: .875rem; }
 .exercise-create { display: grid; gap: 5px; margin-top: 14px; border-top: 1px solid var(--line); padding: 14px 0 16px; }
 .exercise-create > label { font-size: .875rem; color: var(--muted); }
 .exercise-create > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }

@@ -1,4 +1,4 @@
-const cacheName = "setlog-shell-v2";
+const cacheName = "setlog-shell-v3";
 const assets = [
   "./", "./style.css", "./app.js", "./workouts.js",
   "./manifest.webmanifest", "./icon-180.png", "./icon-192.png", "./icon-512.png",

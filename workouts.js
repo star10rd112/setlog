@@ -83,6 +83,7 @@ export function readData() {
   if (!isRecord(data?.workouts) || !isRecord(data?.customExercises)) {
     throw new Error("Workout storage is invalid.");
   }
+  data.removedExercises ??= {};
   return data;
 }
 
@@ -107,11 +108,14 @@ export function customExerciseID(name) {
   return "custom-" + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function chosenExerciseIDs(workouts, day, routine) {
-  const workout = workouts[sessionKey(day, routine)] ?? Object.values(workouts)
+export function chosenExerciseIDs(workouts, day, routine, removedExercises = {}) {
+  const saved = workouts[sessionKey(day, routine)];
+  if (saved) return saved.exerciseIds ?? Object.keys(saved.exercises);
+  const workout = Object.values(workouts)
     .filter((entry) => entry.routine === routine && entry.date < day)
     .sort((a, b) => b.date.localeCompare(a.date))[0];
-  return workout?.exerciseIds ?? Object.keys(workout?.exercises ?? routines[routine].exercises);
+  const exerciseIds = workout?.exerciseIds ?? Object.keys(workout?.exercises ?? routines[routine].exercises);
+  return exerciseIds.filter((id) => !removedExercises[routine]?.includes(id));
 }
 
 export function writeDraft(day, routine, draft) {
@@ -128,8 +132,8 @@ export function readDraft(day, routine) {
   return stored.exerciseIds ? stored : { exerciseIds: Object.keys(stored), rows: stored };
 }
 
-export function newDraft(workouts, day, routine) {
-  const exerciseIds = [...chosenExerciseIDs(workouts, day, routine)];
+export function newDraft(workouts, day, routine, removedExercises) {
+  const exerciseIds = [...chosenExerciseIDs(workouts, day, routine, removedExercises)];
   const workout = workouts[sessionKey(day, routine)];
   const rows = Object.fromEntries(exerciseIds.map((exercise) => [exercise,
     workout?.exercises[exercise]?.map(({ weight, reps }) => ({ weight: String(weight), reps: String(reps) })) ??
@@ -176,6 +180,20 @@ export function decodeBackup(source) {
       }
     }
   }
+  const removedExercises = {};
+  if (backup.version === 2 && backup.removedExercises !== undefined) {
+    if (!isRecord(backup.removedExercises)) throw new Error("This backup contains an invalid exercise pool.");
+    for (const [routine, ids] of Object.entries(backup.removedExercises)) {
+      if (!Object.hasOwn(routines, routine) || !Array.isArray(ids)) {
+        throw new Error("This backup contains an invalid exercise pool.");
+      }
+      const pool = exercisePool(routine, customExercises);
+      if (ids.some((id) => typeof id !== "string" || !Object.hasOwn(pool, id))) {
+        throw new Error("This backup contains an invalid removed exercise.");
+      }
+      removedExercises[routine] = [...new Set(ids)];
+    }
+  }
   const workouts = {};
   for (const workout of backup.workouts) {
     if (!workout || typeof workout.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(workout.date)
@@ -206,5 +224,5 @@ export function decodeBackup(source) {
     }
     workouts[key] = { date: workout.date, routine: workout.routine, exerciseIds, exercises };
   }
-  return { workouts, customExercises };
+  return { workouts, customExercises, removedExercises };
 }

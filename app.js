@@ -13,6 +13,7 @@ const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 let workouts = {};
 let customExercises = {};
+let removedExercises = {};
 let view = "today";
 let today = dateKey();
 let selectedDay = today;
@@ -23,7 +24,7 @@ let noticeTimer;
 
 function refreshData() {
   try {
-    ({ workouts, customExercises } = readData());
+    ({ workouts, customExercises, removedExercises } = readData());
   } catch {
     notify("Setlog couldn’t read your workouts on this device.");
   }
@@ -93,7 +94,7 @@ function todayMarkup() {
   const routine = routines[selectedRoutine];
   const existing = workouts[sessionKey(today, selectedRoutine)];
   const pool = exercisePool(selectedRoutine, customExercises);
-  const exerciseIds = chosenExerciseIDs(workouts, today, selectedRoutine);
+  const exerciseIds = chosenExerciseIDs(workouts, today, selectedRoutine, removedExercises);
   const recent = Object.values(workouts).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
   return '<div class="page-heading"><p class="date-label">' + dateLabel.format(parseDate(today)) +
     '</p><h1>Today</h1><p>Choose a routine and log your sets as you go.</p></div>' +
@@ -148,7 +149,9 @@ function setRow(exercise, name, index, values, count) {
 function exerciseCard(exercise, name) {
   const previous = previousSets(workouts, editor.day, exercise);
   const sets = editor.rows[exercise];
+  const removed = removedExercises[editor.routine]?.includes(exercise);
   return '<section class="panel exercise-card" data-card="' + exercise + '"><div class="exercise-heading"><div><h2>' + name + '</h2>' +
+    (removed ? '<p class="meta">Removed from exercise pool</p>' : '') +
     (previous.length ? '<p class="meta">Last time · ' + setSummary(previous) + '</p>' : '') + '</div></div>' +
     sets.map((values, index) => setRow(exercise, name, index, values, sets.length)).join("") +
     '<button type="button" class="secondary add-set" data-action="add-set" data-exercise="' + exercise +
@@ -156,11 +159,17 @@ function exerciseCard(exercise, name) {
 }
 
 function exercisePicker(pool) {
+  const removed = removedExercises[editor.routine] ?? [];
+  const choices = Object.entries(pool).filter(([id]) => !removed.includes(id));
   return '<details class="panel exercise-picker" id="exercise-picker"' + (editor.pickerOpen ? ' open' : '') + '>' +
     '<summary><strong>Choose exercises</strong><span class="meta">' + editor.exerciseIds.length + ' selected</span></summary>' +
-    '<div class="exercise-options">' + Object.entries(pool).map(([id, name]) =>
-      '<label class="exercise-option"><input type="checkbox" data-exercise-choice="' + id + '"' +
-      (editor.exerciseIds.includes(id) ? ' checked' : '') + '><span>' + escapeHTML(name) + '</span></label>').join("") + '</div>' +
+    (choices.length ? '<div class="exercise-options">' + choices.map(([id, name]) => {
+      const label = escapeHTML(name);
+      return '<div class="exercise-option"><label><input type="checkbox" data-exercise-choice="' + id + '"' +
+        (editor.exerciseIds.includes(id) ? ' checked' : '') + '><span>' + label + '</span></label>' +
+        '<button type="button" class="ghost exercise-delete" data-action="delete-exercise" data-exercise="' + id +
+        '" aria-label="Delete ' + label + ' from exercise pool">Delete</button></div>';
+    }).join("") + '</div>' : '<p class="meta">Add an exercise to your pool below.</p>') +
     '<form class="exercise-create" id="exercise-create"><label for="exercise-name">Custom exercise</label>' +
     '<div><input id="exercise-name" name="exerciseName" type="text" maxlength="64" required autocomplete="off" placeholder="Exercise name">' +
     '<button type="submit" class="secondary">Add exercise</button></div></form></details>';
@@ -231,7 +240,11 @@ function openEditor(day, routine) {
   } catch {
     notify("Draft storage is unavailable. Keep this screen open until you save.");
   }
-  editor = { day, routine, from: view, ...(draft ?? newDraft(workouts, day, routine)) };
+  editor = { day, routine, from: view, ...(draft ?? newDraft(workouts, day, routine, removedExercises)) };
+  if (!workouts[sessionKey(day, routine)]) {
+    editor.exerciseIds = editor.exerciseIds.filter((id) =>
+      !removedExercises[routine]?.includes(id) || hasEnteredSets(id));
+  }
   editor.pickerOpen = !editor.exerciseIds.length;
   view = "editor";
   render({ navigate: true });
@@ -260,6 +273,31 @@ function changeExercise(id, selected) {
   render({ focus: '[data-exercise-choice="' + id + '"]' });
 }
 
+function hasEnteredSets(id) {
+  return editor.rows[id]?.some(({ weight, reps }) => weight.trim() || reps.trim()) ?? false;
+}
+
+function deleteExercise(id) {
+  const { routine } = editor;
+  const name = exercisePool(routine, customExercises)[id];
+  try {
+    const data = readData();
+    data.removedExercises[routine] = [...new Set([...(data.removedExercises[routine] ?? []), id])];
+    storeData(data);
+    ({ workouts, customExercises, removedExercises } = data);
+  } catch {
+    notify("Setlog couldn’t delete this exercise from the pool.");
+    return;
+  }
+  if (!hasEnteredSets(id)) {
+    editor.exerciseIds = editor.exerciseIds.filter((exercise) => exercise !== id);
+    persistDraft();
+  }
+  editor.pickerOpen = true;
+  render({ focus: "#exercise-picker summary" });
+  notify(name + " removed from the exercise pool.");
+}
+
 function addCustomExercise(event) {
   event.preventDefault();
   const input = event.target.elements.exerciseName;
@@ -279,8 +317,11 @@ function addCustomExercise(event) {
     if (!match) {
       (data.customExercises[routine] ??= {})[id] = name;
       storeData(data);
+    } else if (data.removedExercises[routine]?.includes(id)) {
+      data.removedExercises[routine] = data.removedExercises[routine].filter((removed) => removed !== id);
+      storeData(data);
     }
-    ({ workouts, customExercises } = data);
+    ({ workouts, customExercises, removedExercises } = data);
   } catch {
     notify("Setlog couldn’t save this exercise on your device.");
     return;
@@ -382,7 +423,8 @@ function exportBackup() {
     return;
   }
   const contents = JSON.stringify({
-    format: "setlog", version: 2, workouts: Object.values(latest.workouts), customExercises: latest.customExercises,
+    format: "setlog", version: 2, workouts: Object.values(latest.workouts),
+    customExercises: latest.customExercises, removedExercises: latest.removedExercises,
   }, null, 2);
   const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
   const link = document.createElement("a");
@@ -406,12 +448,17 @@ async function importBackup(file) {
     const latest = readData();
     const newEntries = Object.entries(incoming.workouts).filter(([key]) => !Object.hasOwn(latest.workouts, key));
     const mergedExercises = { ...latest.customExercises };
+    const mergedRemoved = { ...latest.removedExercises };
     for (const [routine, exercises] of Object.entries(incoming.customExercises)) {
       mergedExercises[routine] = { ...exercises, ...mergedExercises[routine] };
+    }
+    for (const [routine, ids] of Object.entries(incoming.removedExercises)) {
+      mergedRemoved[routine] = [...new Set([...(mergedRemoved[routine] ?? []), ...ids])];
     }
     storeData({
       workouts: { ...latest.workouts, ...Object.fromEntries(newEntries) },
       customExercises: mergedExercises,
+      removedExercises: mergedRemoved,
     });
     refreshData();
     if (view === "backup") render({ focus: '[data-action="import-backup"]' });
@@ -466,6 +513,9 @@ document.addEventListener("click", (event) => {
       updateSetCount(row.dataset.exercise, Number(row.dataset.index));
       break;
     }
+    case "delete-exercise":
+      deleteExercise(exercise);
+      break;
     case "delete-workout":
       if (window.confirm("Delete this " + routines[editor.routine].title + " workout?")) finishWorkout(null);
       break;
