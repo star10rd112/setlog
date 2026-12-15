@@ -9,6 +9,12 @@ export const routines = {
       "lateral-raise": "Lateral raise",
       "triceps-pushdown": "Triceps pushdown",
     },
+    alternatives: {
+      "incline-bench-press": "Incline barbell bench press",
+      "machine-chest-press": "Machine chest press",
+      "cable-fly": "Cable fly",
+      dips: "Dips",
+    },
   },
   pull: {
     title: "Pull",
@@ -20,6 +26,12 @@ export const routines = {
       "face-pull": "Face pull",
       "dumbbell-curl": "Dumbbell curl",
     },
+    alternatives: {
+      "pull-up": "Pull-up",
+      "barbell-row": "Barbell row",
+      "rear-delt-fly": "Rear delt fly",
+      "hammer-curl": "Hammer curl",
+    },
   },
   legs: {
     title: "Legs",
@@ -30,6 +42,12 @@ export const routines = {
       "leg-press": "Leg press",
       "leg-curl": "Leg curl",
       "calf-raise": "Calf raise",
+    },
+    alternatives: {
+      "front-squat": "Front squat",
+      "leg-extension": "Leg extension",
+      "split-squat": "Bulgarian split squat",
+      "hip-thrust": "Hip thrust",
     },
   },
 };
@@ -48,38 +66,76 @@ export function parseDate(day) {
   return local;
 }
 
-const storageKey = "setlog.workouts.v1";
+const legacyStorageKey = "setlog.workouts.v1";
+const storageKey = "setlog.data.v2";
 const draftPrefix = "setlog.draft.v1.";
 export const sessionKey = (day, routine) => `${day}.${routine}`;
 
-export function readWorkouts() {
-  const workouts = JSON.parse(localStorage.getItem(storageKey) || "{}");
-  if (!workouts || typeof workouts !== "object" || Array.isArray(workouts)) {
+function isRecord(value) {
+  return value && typeof value === "object" && !Array.isArray(value);
+}
+
+export function readData() {
+  const stored = localStorage.getItem(storageKey);
+  const data = stored === null
+    ? { workouts: JSON.parse(localStorage.getItem(legacyStorageKey) ?? "{}"), customExercises: {} }
+    : JSON.parse(stored);
+  if (!isRecord(data?.workouts) || !isRecord(data?.customExercises)) {
     throw new Error("Workout storage is invalid.");
   }
-  return workouts;
+  return data;
 }
 
-export function storeWorkouts(workouts) {
-  localStorage.setItem(storageKey, JSON.stringify(workouts));
+export function storeData(data) {
+  localStorage.setItem(storageKey, JSON.stringify(data));
 }
 
-export function writeDraft(day, routine, exercises) {
-  localStorage.setItem(draftPrefix + sessionKey(day, routine), JSON.stringify(exercises));
+export function isDataChange(key) {
+  return key === storageKey || key === legacyStorageKey || key === null;
+}
+
+export function exercisePool(routine, customExercises) {
+  return { ...routines[routine].exercises, ...routines[routine].alternatives, ...customExercises[routine] };
+}
+
+export function normaliseExerciseName(value) {
+  return value.trim().replace(/\s+/gu, " ").normalize("NFC");
+}
+
+export function customExerciseID(name) {
+  const bytes = new TextEncoder().encode(name.toLowerCase());
+  return "custom-" + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function chosenExerciseIDs(workouts, day, routine) {
+  const workout = workouts[sessionKey(day, routine)] ?? Object.values(workouts)
+    .filter((entry) => entry.routine === routine && entry.date < day)
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+  return workout?.exerciseIds ?? Object.keys(workout?.exercises ?? routines[routine].exercises);
+}
+
+export function writeDraft(day, routine, draft) {
+  localStorage.setItem(draftPrefix + sessionKey(day, routine), JSON.stringify(draft));
 }
 
 export function clearDraft(day, routine) {
   localStorage.removeItem(draftPrefix + sessionKey(day, routine));
 }
 
-export function draftRows(day, routine, workout) {
+export function readDraft(day, routine) {
   const stored = JSON.parse(localStorage.getItem(draftPrefix + sessionKey(day, routine)) || "null");
-  return Object.fromEntries(Object.keys(routines[routine].exercises).map((exercise) => {
-    const rows = stored?.[exercise] ?? workout?.exercises[exercise];
-    return [exercise, rows?.length
-      ? rows.map(({ weight, reps }) => ({ weight: String(weight), reps: String(reps) }))
-      : [{ weight: "", reps: "" }]];
-  }));
+  if (!stored) return null;
+  return stored.exerciseIds ? stored : { exerciseIds: Object.keys(stored), rows: stored };
+}
+
+export function newDraft(workouts, day, routine) {
+  const exerciseIds = [...chosenExerciseIDs(workouts, day, routine)];
+  const workout = workouts[sessionKey(day, routine)];
+  const rows = Object.fromEntries(exerciseIds.map((exercise) => [exercise,
+    workout?.exercises[exercise]?.map(({ weight, reps }) => ({ weight: String(weight), reps: String(reps) })) ??
+      [{ weight: "", reps: "" }],
+  ]));
+  return { exerciseIds, rows };
 }
 
 export function parseSet({ weight, reps }) {
@@ -100,30 +156,55 @@ export function previousSets(workouts, day, exercise) {
 
 export function decodeBackup(source) {
   const backup = JSON.parse(source);
-  if (backup?.format !== "setlog" || backup.version !== 1 || !Array.isArray(backup.workouts)) {
+  if (backup?.format !== "setlog" || ![1, 2].includes(backup.version) || !Array.isArray(backup.workouts)) {
     throw new Error("Choose a Setlog backup file.");
   }
-  const result = {};
+  const customExercises = {};
+  if (backup.version === 2) {
+    if (!isRecord(backup.customExercises)) throw new Error("This backup contains an invalid exercise pool.");
+    for (const [routine, exercises] of Object.entries(backup.customExercises)) {
+      if (!Object.hasOwn(routines, routine) || !isRecord(exercises)) {
+        throw new Error("This backup contains an invalid exercise pool.");
+      }
+      customExercises[routine] = {};
+      for (const [id, name] of Object.entries(exercises)) {
+        if (typeof name !== "string" || !name.length || name.length > 64 || normaliseExerciseName(name) !== name
+          || customExerciseID(name) !== id) {
+          throw new Error("This backup contains an invalid exercise name.");
+        }
+        customExercises[routine][id] = name;
+      }
+    }
+  }
+  const workouts = {};
   for (const workout of backup.workouts) {
     if (!workout || typeof workout.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(workout.date)
       || dateKey(parseDate(workout.date)) !== workout.date || !Object.hasOwn(routines, workout.routine)
-      || !workout.exercises || typeof workout.exercises !== "object" || Array.isArray(workout.exercises)) {
+      || !isRecord(workout.exercises)) {
       throw new Error("This backup contains an invalid workout.");
     }
     const exercises = {};
+    const pool = exercisePool(workout.routine, customExercises);
     for (const [exercise, sets] of Object.entries(workout.exercises)) {
-      if (!Object.hasOwn(routines[workout.routine].exercises, exercise) || !Array.isArray(sets) || !sets.length
+      if (!Object.hasOwn(pool, exercise) || !Array.isArray(sets) || !sets.length
         || sets.some((set) => !set || !Number.isFinite(set.weight) || set.weight < 0
           || !Number.isSafeInteger(set.reps) || set.reps < 1)) {
         throw new Error("This backup contains an invalid set.");
       }
       exercises[exercise] = sets.map(({ weight, reps }) => ({ weight, reps }));
     }
+    const logged = Object.keys(exercises);
+    const exerciseIds = workout.exerciseIds ?? logged;
+    if (!Array.isArray(exerciseIds) || new Set(exerciseIds).size !== exerciseIds.length
+      || exerciseIds.some((id) => typeof id !== "string" || !Object.hasOwn(pool, id))
+      || logged.some((id) => !exerciseIds.includes(id))) {
+      throw new Error("This backup contains an invalid exercise selection.");
+    }
     const key = sessionKey(workout.date, workout.routine);
-    if (!Object.keys(exercises).length || Object.hasOwn(result, key)) {
+    if (!logged.length || Object.hasOwn(workouts, key)) {
       throw new Error("This backup contains an empty or duplicate workout.");
     }
-    result[key] = { date: workout.date, routine: workout.routine, exercises };
+    workouts[key] = { date: workout.date, routine: workout.routine, exerciseIds, exercises };
   }
-  return result;
+  return { workouts, customExercises };
 }

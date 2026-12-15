@@ -1,6 +1,7 @@
 import {
-  routines, dateKey, parseDate, sessionKey, readWorkouts, storeWorkouts,
-  draftRows, writeDraft, clearDraft, parseSet, previousSets, decodeBackup,
+  routines, dateKey, parseDate, sessionKey, readData, storeData, isDataChange,
+  exercisePool, chosenExerciseIDs, normaliseExerciseName, customExerciseID,
+  newDraft, readDraft, writeDraft, clearDraft, parseSet, previousSets, decodeBackup,
 } from "./workouts.js";
 
 const main = document.querySelector("#main");
@@ -11,6 +12,7 @@ const monthLabel = new Intl.DateTimeFormat("en-NZ", { month: "long", year: "nume
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 let workouts = {};
+let customExercises = {};
 let view = "today";
 let today = dateKey();
 let selectedDay = today;
@@ -19,9 +21,9 @@ let selectedRoutine = "push";
 let editor;
 let noticeTimer;
 
-function refreshWorkouts() {
+function refreshData() {
   try {
-    workouts = readWorkouts();
+    ({ workouts, customExercises } = readData());
   } catch {
     notify("Setlog couldn’t read your workouts on this device.");
   }
@@ -40,6 +42,11 @@ function entriesOn(day) {
 
 function setSummary(sets) {
   return sets.map(({ weight, reps }) => weight + " kg × " + reps).join(" · ");
+}
+
+function escapeHTML(text) {
+  const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  return text.replace(/[&<>"']/g, (character) => entities[character]);
 }
 
 function calendarMarkup(shownMonth, activeDay, controls) {
@@ -85,14 +92,16 @@ function routineChoices() {
 function todayMarkup() {
   const routine = routines[selectedRoutine];
   const existing = workouts[sessionKey(today, selectedRoutine)];
+  const pool = exercisePool(selectedRoutine, customExercises);
+  const exerciseIds = chosenExerciseIDs(workouts, today, selectedRoutine);
   const recent = Object.values(workouts).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
   return '<div class="page-heading"><p class="date-label">' + dateLabel.format(parseDate(today)) +
     '</p><h1>Today</h1><p>Choose a routine and log your sets as you go.</p></div>' +
     '<div class="layout"><div class="stack"><section aria-labelledby="choose-heading"><h2 id="choose-heading" class="section-title">Choose a routine</h2><div class="routines">' +
     routineChoices() + '</div></section>' +
     '<section class="panel"><div class="panel-heading"><h2>' + routine.title + ' exercises</h2><span class="meta">' +
-    Object.keys(routine.exercises).length + ' exercises</span></div><ul class="exercise-list">' +
-    Object.values(routine.exercises).map((name) => '<li>' + name + '</li>').join("") + '</ul>' +
+    exerciseIds.length + (exerciseIds.length === 1 ? ' exercise' : ' exercises') + '</span></div><ul class="exercise-list">' +
+    exerciseIds.map((id) => '<li>' + escapeHTML(pool[id]) + '</li>').join("") + '</ul>' +
     '<button type="button" class="primary wide" data-action="open-editor" data-day="' + today + '" data-routine="' + selectedRoutine +
     '">' + (existing ? "Edit " : "Log ") + routine.title + ' workout</button></section></div>' +
     '<aside class="stack"><section class="panel"><div class="panel-heading"><h2>Training calendar</h2></div>' +
@@ -116,7 +125,7 @@ function calendarPage() {
       '<button type="button" class="ghost" data-action="open-editor" data-day="' + entry.date + '" data-routine="' + entry.routine +
       '" aria-label="Edit ' + routines[entry.routine].title + ' workout">Edit</button></div>' +
       '<ul class="detail-list">' + Object.entries(entry.exercises).map(([exercise, sets]) =>
-        '<li><span>' + routines[entry.routine].exercises[exercise] + '</span><span class="meta">' + setSummary(sets) + '</span></li>').join("") +
+        '<li><span>' + escapeHTML(exercisePool(entry.routine, customExercises)[exercise]) + '</span><span class="meta">' + setSummary(sets) + '</span></li>').join("") +
       '</ul></article>').join("") + '</div>' : '<p class="meta">No workouts logged for this day.</p>') +
     (missing.length ? '<div class="day-routines">' + missing.map((key) =>
       '<button type="button" class="secondary ' + key + '" data-action="open-editor" data-day="' + selectedDay +
@@ -146,15 +155,28 @@ function exerciseCard(exercise, name) {
     '" aria-label="Add set for ' + name + '">+ Add set</button></section>';
 }
 
+function exercisePicker(pool) {
+  return '<details class="panel exercise-picker" id="exercise-picker"' + (editor.pickerOpen ? ' open' : '') + '>' +
+    '<summary><strong>Choose exercises</strong><span class="meta">' + editor.exerciseIds.length + ' selected</span></summary>' +
+    '<div class="exercise-options">' + Object.entries(pool).map(([id, name]) =>
+      '<label class="exercise-option"><input type="checkbox" data-exercise-choice="' + id + '"' +
+      (editor.exerciseIds.includes(id) ? ' checked' : '') + '><span>' + escapeHTML(name) + '</span></label>').join("") + '</div>' +
+    '<form class="exercise-create" id="exercise-create"><label for="exercise-name">Custom exercise</label>' +
+    '<div><input id="exercise-name" name="exerciseName" type="text" maxlength="64" required autocomplete="off" placeholder="Exercise name">' +
+    '<button type="submit" class="secondary">Add exercise</button></div></form></details>';
+}
+
 function editorMarkup() {
   const routine = routines[editor.routine];
+  const pool = exercisePool(editor.routine, customExercises);
   const existing = workouts[sessionKey(editor.day, editor.routine)];
   return '<div class="editor"><button type="button" class="ghost back" data-action="back">Back to ' +
     (editor.from === "today" ? "Today" : "Calendar") + '</button><div class="page-heading"><p class="date-label">' +
     dateLabel.format(parseDate(editor.day)) + '</p><h1>' + routine.title + ' workout</h1>' +
-    '<p>Enter the sets you completed. Use 0 kg for bodyweight.</p></div>' +
+    '<p>Choose your exercises and enter the sets you completed. Use 0 kg for bodyweight.</p></div>' +
+    exercisePicker(pool) +
     '<form class="stack" id="workout-form" novalidate>' +
-    Object.entries(routine.exercises).map(([exercise, name]) => exerciseCard(exercise, name)).join("") +
+    editor.exerciseIds.map((id) => exerciseCard(id, escapeHTML(pool[id]))).join("") +
     '<p id="form-error" class="form-error" role="alert" tabindex="-1" hidden></p><div class="editor-footer">' +
     (existing ? '<button type="button" class="ghost danger" data-action="delete-workout">Delete workout</button>' : "") +
     '<button type="submit" class="primary">' + (existing ? "Save changes" : "Save workout") + '</button></div></form></div>';
@@ -164,7 +186,7 @@ function backupPage() {
   const count = Object.keys(workouts).length;
   return '<div class="backup-page"><div class="page-heading"><h1>Backup</h1><p>Setlog stores workouts on this device. Use a backup to keep a copy or move to another device.</p></div>' +
     '<div class="stack"><section class="panel"><h2>Export workouts</h2><p class="meta">' + count +
-    (count === 1 ? " saved workout" : " saved workouts") + '. Export a Setlog backup file and save it in Files.</p>' +
+    (count === 1 ? " saved workout" : " saved workouts") + '. Save your workout history and custom exercises to Files.</p>' +
     '<button type="button" class="primary" data-action="export-backup">Download backup</button></section>' +
     '<section class="panel"><h2>Restore workouts</h2><p class="meta">Import a Setlog backup. Workouts already on this device take priority.</p>' +
     '<button type="button" class="secondary" data-action="import-backup">Choose backup file</button>' +
@@ -198,36 +220,72 @@ function render({ navigate = false, focus } = {}) {
 function navigateTo(next) {
   editor = null;
   view = next;
-  refreshWorkouts();
+  refreshData();
   render({ navigate: true });
 }
 
 function openEditor(day, routine) {
-  const workout = workouts[sessionKey(day, routine)];
-  let rows;
+  let draft;
   try {
-    rows = draftRows(day, routine, workout);
+    draft = readDraft(day, routine);
   } catch {
     notify("Draft storage is unavailable. Keep this screen open until you save.");
-    rows = Object.fromEntries(Object.keys(routines[routine].exercises).map((exercise) => [
-      exercise, workout?.exercises[exercise]?.map(({ weight, reps }) => ({ weight: String(weight), reps: String(reps) })) ??
-        [{ weight: "", reps: "" }],
-    ]));
   }
-  editor = { day, routine, from: view, rows, reportedStorageError: false };
+  editor = { day, routine, from: view, ...(draft ?? newDraft(workouts, day, routine)) };
+  editor.pickerOpen = !editor.exerciseIds.length;
   view = "editor";
   render({ navigate: true });
 }
 
 function persistDraft() {
   try {
-    writeDraft(editor.day, editor.routine, editor.rows);
+    writeDraft(editor.day, editor.routine, { exerciseIds: editor.exerciseIds, rows: editor.rows });
   } catch {
     if (!editor.reportedStorageError) {
       notify("Setlog couldn’t save the draft. Keep this screen open until you save.", true);
       editor.reportedStorageError = true;
     }
   }
+}
+
+function changeExercise(id, selected) {
+  if (selected && !editor.exerciseIds.includes(id)) {
+    editor.exerciseIds.push(id);
+    editor.rows[id] ??= [{ weight: "", reps: "" }];
+  } else if (!selected) {
+    editor.exerciseIds = editor.exerciseIds.filter((exercise) => exercise !== id);
+  }
+  editor.pickerOpen = true;
+  persistDraft();
+  render({ focus: '[data-exercise-choice="' + id + '"]' });
+}
+
+function addCustomExercise(event) {
+  event.preventDefault();
+  const input = event.target.elements.exerciseName;
+  const name = normaliseExerciseName(input.value);
+  if (!name || name.length > 64) {
+    input.setCustomValidity("Enter an exercise name up to 64 characters.");
+    input.reportValidity();
+    return;
+  }
+  const { routine } = editor;
+  let id;
+  try {
+    const data = readData();
+    const match = Object.entries(exercisePool(routine, data.customExercises))
+      .find(([, existing]) => existing.toLowerCase() === name.toLowerCase());
+    id = match?.[0] ?? customExerciseID(name);
+    if (!match) {
+      (data.customExercises[routine] ??= {})[id] = name;
+      storeData(data);
+    }
+    ({ workouts, customExercises } = data);
+  } catch {
+    notify("Setlog couldn’t save this exercise on your device.");
+    return;
+  }
+  changeExercise(id, true);
 }
 
 function updateSetCount(exercise, removedIndex) {
@@ -237,7 +295,7 @@ function updateSetCount(exercise, removedIndex) {
   else if (sets.length > 1) sets.splice(removedIndex, 1);
   else sets[0] = { weight: "", reps: "" };
   const entry = main.querySelector('[data-card="' + exercise + '"]');
-  entry.outerHTML = exerciseCard(exercise, routines[editor.routine].exercises[exercise]);
+  entry.outerHTML = exerciseCard(exercise, escapeHTML(exercisePool(editor.routine, customExercises)[exercise]));
   const newCard = main.querySelector('[data-card="' + exercise + '"]');
   fillSetInputs(newCard);
   const next = adding ? sets.length - 1 : Math.min(removedIndex, sets.length - 1);
@@ -280,7 +338,11 @@ function saveWorkout(event) {
     return;
   }
   if (!Object.keys(exercises).length) {
-    displayFormError("Enter at least one set before saving.", main.querySelector("[data-field]"));
+    if (!editor.exerciseIds.length) {
+      displayFormError("Choose at least one exercise and enter a set before saving.", main.querySelector("#exercise-picker summary"));
+    } else {
+      displayFormError("Enter at least one set before saving.", main.querySelector("[data-field]"));
+    }
     return;
   }
   finishWorkout(exercises);
@@ -290,10 +352,10 @@ function finishWorkout(exercises) {
   const { day, routine } = editor;
   const key = sessionKey(day, routine);
   try {
-    const latest = readWorkouts();
-    if (exercises) latest[key] = { date: day, routine, exercises };
-    else delete latest[key];
-    storeWorkouts(latest);
+    const data = readData();
+    if (exercises) data.workouts[key] = { date: day, routine, exerciseIds: editor.exerciseIds, exercises };
+    else delete data.workouts[key];
+    storeData(data);
   } catch {
     displayFormError("Setlog couldn’t finish updating device storage. Free some space or check Safari’s storage settings, then try again.");
     return;
@@ -314,12 +376,14 @@ function finishWorkout(exercises) {
 function exportBackup() {
   let latest;
   try {
-    latest = readWorkouts();
+    latest = readData();
   } catch {
     notify("Setlog couldn’t read your workouts to create the backup.");
     return;
   }
-  const contents = JSON.stringify({ format: "setlog", version: 1, workouts: Object.values(latest) }, null, 2);
+  const contents = JSON.stringify({
+    format: "setlog", version: 2, workouts: Object.values(latest.workouts), customExercises: latest.customExercises,
+  }, null, 2);
   const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
   const link = document.createElement("a");
   link.href = url;
@@ -339,13 +403,20 @@ async function importBackup(file) {
     return;
   }
   try {
-    const latest = readWorkouts();
-    const newEntries = Object.entries(incoming).filter(([key]) => !Object.hasOwn(latest, key));
-    if (newEntries.length) storeWorkouts({ ...latest, ...Object.fromEntries(newEntries) });
-    refreshWorkouts();
+    const latest = readData();
+    const newEntries = Object.entries(incoming.workouts).filter(([key]) => !Object.hasOwn(latest.workouts, key));
+    const mergedExercises = { ...latest.customExercises };
+    for (const [routine, exercises] of Object.entries(incoming.customExercises)) {
+      mergedExercises[routine] = { ...exercises, ...mergedExercises[routine] };
+    }
+    storeData({
+      workouts: { ...latest.workouts, ...Object.fromEntries(newEntries) },
+      customExercises: mergedExercises,
+    });
+    refreshData();
     if (view === "backup") render({ focus: '[data-action="import-backup"]' });
     const count = newEntries.length;
-    const skipped = Object.keys(incoming).length - count;
+    const skipped = Object.keys(incoming.workouts).length - count;
     notify("Restored " + count + (count === 1 ? " workout." : " workouts.") +
       (skipped ? " Already on this device: " + skipped + "." : ""));
   } catch {
@@ -409,9 +480,11 @@ document.addEventListener("click", (event) => {
 
 main.addEventListener("submit", (event) => {
   if (event.target.id === "workout-form") saveWorkout(event);
+  if (event.target.id === "exercise-create") addCustomExercise(event);
 });
 
 main.addEventListener("input", (event) => {
+  if (event.target.id === "exercise-name") event.target.setCustomValidity("");
   if (!event.target.matches("[data-field]")) return;
   const row = event.target.closest(".set-grid");
   const { exercise, index } = row.dataset;
@@ -423,6 +496,9 @@ main.addEventListener("input", (event) => {
 });
 
 main.addEventListener("change", (event) => {
+  if (event.target.matches("[data-exercise-choice]")) {
+    changeExercise(event.target.dataset.exerciseChoice, event.target.checked);
+  }
   if (event.target.id === "backup-file" && event.target.files[0]) {
     const file = event.target.files[0];
     event.target.value = "";
@@ -431,8 +507,8 @@ main.addEventListener("change", (event) => {
 });
 
 window.addEventListener("storage", (event) => {
-  if (event.key !== "setlog.workouts.v1" && event.key !== null) return;
-  refreshWorkouts();
+  if (!isDataChange(event.key)) return;
+  refreshData();
   if (view !== "editor") render();
 });
 
@@ -440,7 +516,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && view !== "editor" && today !== dateKey()) render();
 });
 
-refreshWorkouts();
+refreshData();
 render();
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("./sw.js").catch(() => {
