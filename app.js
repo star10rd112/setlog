@@ -168,7 +168,7 @@ function exercisePicker(pool) {
       return '<div class="exercise-option"><label><input type="checkbox" data-exercise-choice="' + id + '"' +
         (editor.exerciseIds.includes(id) ? ' checked' : '') + '><span>' + label + '</span></label>' +
         '<button type="button" class="ghost exercise-delete" data-action="delete-exercise" data-exercise="' + id +
-        '" aria-label="Delete ' + label + ' from exercise pool">Delete</button></div>';
+        '" aria-label="Delete ' + label + ' from exercise pool">×</button></div>';
     }).join("") + '</div>' : '<p class="meta">Add an exercise to your pool below.</p>') +
     '<form class="exercise-create" id="exercise-create"><label for="exercise-name">Custom exercise</label>' +
     '<div><input id="exercise-name" name="exerciseName" type="text" maxlength="64" required autocomplete="off" placeholder="Exercise name">' +

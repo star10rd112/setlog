@@ -133,7 +133,7 @@ h3 { font-size: 1.04rem; letter-spacing: -.012em; }
 }
 .exercise-option:has(:checked) { background: var(--raised); }
 .exercise-option input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--accent); }
-.exercise-delete { color: var(--error); flex: none; font-size: .875rem; }
+.exercise-delete { color: var(--error); flex: none; min-width: 44px; font-size: 1.22rem; }
 .exercise-create { display: grid; gap: 5px; margin-top: 14px; border-top: 1px solid var(--line); padding: 14px 0 16px; }
 .exercise-create > label { font-size: .875rem; color: var(--muted); }
 .exercise-create > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
