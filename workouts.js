@@ -108,14 +108,21 @@ export function customExerciseID(name) {
   return "custom-" + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function chosenExerciseIDs(workouts, day, routine, removedExercises = {}) {
+function workoutTemplate(workouts, day, routine, removedExercises = {}) {
   const saved = workouts[sessionKey(day, routine)];
-  if (saved) return saved.exerciseIds ?? Object.keys(saved.exercises);
-  const workout = Object.values(workouts)
+  const workout = saved ?? Object.values(workouts)
     .filter((entry) => entry.routine === routine && entry.date < day)
     .sort((a, b) => b.date.localeCompare(a.date))[0];
   const exerciseIds = workout?.exerciseIds ?? Object.keys(workout?.exercises ?? routines[routine].exercises);
-  return exerciseIds.filter((id) => !removedExercises[routine]?.includes(id));
+  return {
+    workout,
+    saved: Boolean(saved),
+    exerciseIds: saved ? exerciseIds : exerciseIds.filter((id) => !removedExercises[routine]?.includes(id)),
+  };
+}
+
+export function chosenExerciseIDs(workouts, day, routine, removedExercises) {
+  return workoutTemplate(workouts, day, routine, removedExercises).exerciseIds;
 }
 
 export function writeDraft(day, routine, draft) {
@@ -133,13 +140,15 @@ export function readDraft(day, routine) {
 }
 
 export function newDraft(workouts, day, routine, removedExercises) {
-  const exerciseIds = [...chosenExerciseIDs(workouts, day, routine, removedExercises)];
-  const workout = workouts[sessionKey(day, routine)];
-  const rows = Object.fromEntries(exerciseIds.map((exercise) => [exercise,
-    workout?.exercises[exercise]?.map(({ weight, reps }) => ({ weight: String(weight), reps: String(reps) })) ??
-      [{ weight: "", reps: "" }],
-  ]));
-  return { exerciseIds, rows };
+  const { workout, saved, exerciseIds } = workoutTemplate(workouts, day, routine, removedExercises);
+  const rows = Object.fromEntries(exerciseIds.map((exercise) => {
+    const sets = workout?.exercises[exercise];
+    const draftSets = saved && sets?.length
+      ? sets.map(({ weight, reps }) => ({ weight: String(weight), reps: String(reps) }))
+      : Array.from({ length: sets?.length || 1 }, () => ({ weight: "", reps: "" }));
+    return [exercise, draftSets];
+  }));
+  return { exerciseIds: [...exerciseIds], rows };
 }
 
 export function parseSet({ weight, reps }) {
